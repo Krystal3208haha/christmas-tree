@@ -1,9 +1,9 @@
 // ============================================================
 // app.js — 纯视觉手势识别 + 全部 UI 交互
 // ============================================================
-import { bootScene, addPhoto, removePhoto, getScreenPhotos, highlightPhoto, pulsePhoto } from "./main.js?v=20261213e";
-import { createHandVision } from "./gesture-vision.js?v=20261213e";
-import { gesture, photos, bus } from "./store.js?v=20261213e";
+import { bootScene, addPhoto, removePhoto, getScreenPhotos, highlightPhoto, pulsePhoto } from "./main.js?v=20261213f";
+import { createHandVision } from "./gesture-vision.js?v=20261213f";
+import { gesture, photos, bus } from "./store.js?v=20261213f";
 
 console.log("✅ app.js loaded");
 const gestureDebugEnabled = new URLSearchParams(location.search).has("debugGesture");
@@ -91,6 +91,12 @@ function setPreviewMode(on) {
 }
 function togglePreviewMode() { return setPreviewMode(!learnConfig.previewMode); }
 const handVision = createHandVision({ width: 160, height: 120 });
+let visionCandidateMode = "idle";
+let visionCandidateSince = 0;
+let visionCandidateFrames = 0;
+let visionStableMode = "idle";
+let visionLastPresentAt = 0;
+let visionSpinValue = 0;
 
 let stream = null;
 let loopRunning = false;
@@ -326,20 +332,60 @@ function setStatus(text, kind = "") {
 
 setStatus("纯视觉手势已就绪 · 点击开启摄像头", "ready");
 
+function stabilizeVisionMode(a, t) {
+  const raw = a.present ? (a.mode || "idle") : "idle";
+  if (a.present) visionLastPresentAt = t;
+  if (raw !== visionCandidateMode) {
+    visionCandidateMode = raw;
+    visionCandidateSince = t;
+    visionCandidateFrames = 1;
+  } else {
+    visionCandidateFrames++;
+  }
+
+  const rule = raw === "peace"
+    ? { frames: 9, ms: 560 }
+    : raw === "spin"
+      ? { frames: 5, ms: 320 }
+      : raw === "fist" || raw === "open"
+        ? { frames: 6, ms: 380 }
+        : { frames: a.present ? 8 : 12, ms: a.present ? 420 : 650 };
+
+  if (raw !== visionStableMode
+      && visionCandidateFrames >= rule.frames
+      && t - visionCandidateSince >= rule.ms) {
+    visionStableMode = raw;
+  }
+
+  if (!a.present && t - visionLastPresentAt > 650) {
+    visionStableMode = "idle";
+    visionCandidateMode = "idle";
+    visionCandidateFrames = 0;
+  }
+  return visionStableMode;
+}
+
 function updateGestureFromVision(a) {
   const t = now();
+  const stableMode = stabilizeVisionMode(a, t);
+  const wasPeace = gesture.peace;
   gesture.handPresent = !!a.present;
   gesture.handCount = a.present ? 1 : 0;
-  gesture.openness = a.present ? (a.openness || 0) : 0;
-  gesture.fist = a.mode === "fist";
-  gesture.openPalm = a.mode === "open";
-  gesture.peace = a.mode === "peace";
+  gesture.fist = stableMode === "fist";
+  gesture.openPalm = stableMode === "open";
+  gesture.peace = stableMode === "peace";
   gesture.ok = gesture.peace;
   gesture.pinch = false;
   gesture.point = false;
-  gesture.spinActive = !!a.spinActive;
-  gesture.spin = a.spinActive ? (a.spin || 0) : 0;
-  gesture.mode = gesture.peace ? "ok" : (a.mode || "idle");
+  if (a.mode === "spin" && a.spinActive) visionSpinValue = a.spin || 0;
+  else visionSpinValue *= 0.82;
+  gesture.spinActive = stableMode === "spin";
+  gesture.spin = stableMode === "spin" ? visionSpinValue : 0;
+  gesture.mode = gesture.peace ? "ok" : stableMode;
+  gesture.openness = stableMode === "fist" ? 0.05
+    : stableMode === "open" ? 1
+    : stableMode === "peace" ? 0.55
+    : (a.present ? (a.openness || 0) : 0);
   gesture.scale = 0.82 + 0.36 * gesture.openness;
   currentLandmarks = [];
 
@@ -358,6 +404,9 @@ function updateGestureFromVision(a) {
   if (gestureDebugEnabled) {
     const d = document.documentElement.dataset;
     d.visionMode = a.mode || 'idle';
+    d.visionStableMode = stableMode;
+    d.visionCandidate = visionCandidateMode;
+    d.visionCandidateFrames = String(visionCandidateFrames);
     d.visionArea = Number(a.area || 0).toFixed(3);
     d.visionFill = Number(a.fill || 0).toFixed(3);
     d.visionPeaks = String(a.peakCount || 0);
@@ -365,7 +414,7 @@ function updateGestureFromVision(a) {
     d.visionTall = String(!!a.tall);
   }
 
-  if (a.peacePulse && t > peaceCooldownUntil && !wishAnimating) {
+  if (gesture.peace && !wasPeace && t > peaceCooldownUntil && !wishAnimating) {
     gesture.okPulse++;
     peaceCooldownUntil = t + 2600;
   }
@@ -1411,6 +1460,8 @@ document.addEventListener("keydown", (e) => {
 });
 
 console.log("✅ 全部交互已绑定");
+
+
 
 
 

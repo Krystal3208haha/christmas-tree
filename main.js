@@ -4,7 +4,7 @@
 // ============================================================
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { gesture, photos, bus, nextPhotoId } from "./store.js?v=20261213e";
+import { gesture, photos, bus, nextPhotoId } from "./store.js?v=20261213f";
 
 console.log("✅ main.js loaded (螺旋发光粒子版)");
 
@@ -612,6 +612,7 @@ export function bootScene() {
   bus.emit("scene:ready");
   console.log("✅ 螺旋发光粒子场景就绪");
 }
+
 
 
 
