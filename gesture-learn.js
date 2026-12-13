@@ -12,7 +12,7 @@
 // 依赖：仅 store.js（读取 gesture 状态写回预测结果）
 // ============================================================
 
-import { gesture, bus } from "./store.js";
+import { gesture, bus } from "./store.js?v=20261213c";
 
 /* --------------------- 类别定义 --------------------- */
 export const CLASSES = [

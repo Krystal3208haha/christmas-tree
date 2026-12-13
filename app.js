@@ -1,15 +1,17 @@
 // ============================================================
 // app.js — MediaPipe 手势识别 + 全部 UI 交互
 // ============================================================
-import { bootScene, addPhoto, removePhoto, getScreenPhotos, highlightPhoto, pulsePhoto } from "./main.js";
-import { HandLandmarker, FilesetResolver } from "./vendor/mediapipe/vision_bundle.mjs";
-import { gesture, photos, bus } from "./store.js";
+import { bootScene, addPhoto, removePhoto, getScreenPhotos, highlightPhoto, pulsePhoto } from "./main.js?v=20261213c";
+import { HandLandmarker, FilesetResolver } from "./vendor/mediapipe/vision_bundle.mjs?v=20261213c";
+import { gesture, photos, bus } from "./store.js?v=20261213c";
 import {
   recognize, applyTakeover, updateTrainer, initTrainer, showTrainer, resetRecognition,
   setPreviewMode, togglePreviewMode, detectPeacePose, config as learnConfig,
-} from "./gesture-learn.js";
+} from "./gesture-learn.js?v=20261213c";
 
 console.log("✅ app.js loaded");
+const gestureDebugEnabled = new URLSearchParams(location.search).has("debugGesture");
+if (gestureDebugEnabled) window.__xmasGestureDebug = gesture;
 
 /* --------------------- DOM --------------------- */
 const $ = (id) => document.getElementById(id);
@@ -108,6 +110,7 @@ let stream = null;
 let loopRunning = false;
 let lastVideoTime = -1;
 let lastDetectAt = -1;
+let detectErrorAt = 0;
 const DETECT_INTERVAL_MS = isMobileDevice ? 50 : 0;
 let overlayCtx = els.overlay.getContext("2d");
 let trailCtx = els.trail.getContext("2d");
@@ -133,6 +136,7 @@ let smoothOpenness = 0;
 let smoothScale = 1;
 let lastPalmAngle = null;
 let lastPalmAngleTime = 0;
+let lastHandSeenAt = 0;
 let smoothSpin = 0;
 let peacePrev = false;       // 上一帧 ✌ 状态，用于边沿触发
 let peaceCooldownUntil = 0;  // ✌ 触发冷却
@@ -163,6 +167,7 @@ function resetGestureState() {
   peaceCooldownUntil = 0;
   lastPalmAngle = null;
   lastPalmAngleTime = 0;
+  lastHandSeenAt = 0;
   smoothSpin = 0;
   smoothOpenness = 0;
   resetRecognition();           // 清 ML 侧预测/保持/边沿
@@ -219,6 +224,7 @@ bus.on("ui:reset-gesture", () => {
   peaceCooldownUntil = 0;
   lastPalmAngle = null;
   lastPalmAngleTime = 0;
+  lastHandSeenAt = 0;
   smoothSpin = 0;
 });
 function renderDebug(text) {
@@ -513,6 +519,7 @@ function classifyHand(lm, handIdx) {
 function updateGesture(results) {
   const list = results.landmarks || [];
   currentLandmarks = list;
+  if (list.length) lastHandSeenAt = now();
   gesture.handCount = list.length;
   gesture.handPresent = list.length > 0;
 
@@ -531,7 +538,10 @@ function updateGesture(results) {
     gesture.fist = false;
     gesture.openPalm = false;
     peacePrev = false;
-    lastPalmAngle = null;
+    if (now() - lastHandSeenAt > 350) {
+      lastPalmAngle = null;
+      lastPalmAngleTime = 0;
+    }
     pointStates[0] = pointStates[1] = false;
     pinchStates[0] = pinchStates[1] = false;
     peaceStates[0] = peaceStates[1] = false;
@@ -585,13 +595,14 @@ function updateGesture(results) {
   const tNow = now();
   const pa = pointer.palmAngle;
   let spinActive = false;
-  if (lastPalmAngle !== null && tNow - lastPalmAngleTime < 100) {
+  const palmGapMs = tNow - lastPalmAngleTime;
+  if (lastPalmAngle !== null && palmGapMs >= 16 && palmGapMs < 500) {
     let d = pa - lastPalmAngle;
     if (d > Math.PI) d -= Math.PI * 2;
     if (d < -Math.PI) d += Math.PI * 2;
     // 角度死区：滤掉手掌静止时的微小抖动（原来 0.005 太小，静止也会让树缓慢自转）
     if (Math.abs(d) > 0.009) {
-      const dtSec = Math.max((tNow - lastPalmAngleTime) / 1000, 0.016);
+      const dtSec = Math.max(palmGapMs / 1000, 0.016);
       // 对称增益：两个方向用同样的放大系数，避免左小右大
       const SPIN_GAIN = 2.0;
       let rawSpin = clamp((d / dtSec) * SPIN_GAIN, -3.2, 3.2);
@@ -639,11 +650,19 @@ function updateGesture(results) {
   smoothScale += (rawScale - smoothScale) * 0.18;
   gesture.scale = smoothScale;
 
-  // 手掌运动路径
-  gesture.palmPath.push({ x: gesture.palmX, y: gesture.palmY, t: now() });
+  // 手掌运动路径：只写入有限数值，避免异常帧让 Canvas 渐变抛错并中断心愿触发。
+  const pathX = Number.isFinite(gesture.palmX) ? gesture.palmX : 0.5;
+  const pathY = Number.isFinite(gesture.palmY) ? gesture.palmY : 0.5;
+  gesture.palmPath.push({ x: pathX, y: pathY, t: now() });
   const cutoff = now() - 1400;
   while (gesture.palmPath.length && gesture.palmPath[0].t < cutoff) gesture.palmPath.shift();
-  if (gesture.palmPath.length > 48) gesture.palmPath.shift();
+  while (gesture.palmPath.length > 48) gesture.palmPath.shift();
+  for (let i = gesture.palmPath.length - 1; i >= 0; i--) {
+    const pt = gesture.palmPath[i];
+    if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y) || !Number.isFinite(pt.t)) {
+      gesture.palmPath.splice(i, 1);
+    }
+  }
   gesture.pathActive = gesture.palmPath.length > 3;
 
   // 模式优先级：✌ > 旋掌 > 握拳 > 张开 > 其余细分手势
@@ -727,7 +746,9 @@ function drawTrail() {
   trailCtx.clearRect(0, 0, W, H);
 
   // —— 手掌运动轨迹 ——
-  const path = gesture.palmPath;
+  const path = gesture.palmPath.filter(p =>
+    Number.isFinite(p?.x) && Number.isFinite(p?.y) && Number.isFinite(p?.t)
+  );
   if (path.length >= 3) {
     for (let i = 1; i < path.length; i++) {
       const a = path[i - 1], b = path[i];
@@ -783,7 +804,7 @@ function drawTrail() {
 
   // —— 主导手的食指指尖准星 + 指向射线 ——
   const lead = currentLandmarks[0];
-  if (lead) {
+  if (lead?.[8] && Number.isFinite(lead[8].x) && Number.isFinite(lead[8].y)) {
     const ix = sx(lead[8]), iy = sy(lead[8]);
     const pip = lead[6];
     // 指向射线：从手腕→指尖方向继续延伸（镜像后的方向）
@@ -862,7 +883,24 @@ function updateHUD() {
     item.classList.toggle("is-active", item.dataset.gesture === dockMode);
   });
 
-  els.handCount.textContent = gesture.handCount + " / 2";
+  const modeText = {
+    idle: "等待手势",
+    fist: "握拳",
+    open: "张开",
+    spin: "旋掌",
+    ok: "比耶 ✌",
+    point: "指向",
+    pinch: "捏合",
+  }[gesture.mode] || gesture.mode;
+  els.handCount.textContent = gesture.handCount + " / 1 · " + modeText;
+  if (gestureDebugEnabled) {
+    const d = document.documentElement.dataset;
+    d.gestureMode = gesture.mode;
+    d.gestureSpin = gesture.spin.toFixed(3);
+    d.gestureSpinActive = String(gesture.spinActive);
+    d.gestureOpenness = gesture.openness.toFixed(3);
+    d.gesturePalmAngle = Number.isFinite(lastPalmAngle) ? lastPalmAngle.toFixed(3) : "null";
+  }
   els.cameraPanel.classList.toggle("is-tracking", gesture.handPresent);
   els.videoPlaceholder.style.opacity = gesture.handPresent ? "0" : "1";
 }
@@ -1207,7 +1245,7 @@ async function activateHandTracking() {
     if (stream) setStatus("手势识别已就绪 · 手势控制已启用", "ready");
     return true;
   }
-  if (stream) setStatus("摄像头已开启 · 正在准备手势识别…");
+  if (stream) { setStatus("摄像头已开启 · 正在准备手势识别…"); els.handCount.textContent = "0 / 1 · 模型加载中"; }
   const ok = await ensureHandModel();
   if (!ok || !handLandmarker) {
     if (stream) setStatus("摄像头已开启 · 手势模型加载失败，可点击摄像头重试", "error");
@@ -1333,6 +1371,13 @@ function startLoop() {
       results = handLandmarker.detectForVideo(els.webcam, t);
     } catch (e) {
       console.error("detectForVideo", e);
+      const nowMs = performance.now();
+      if (nowMs - detectErrorAt > 4000) {
+        detectErrorAt = nowMs;
+        els.handCount.textContent = "识别异常";
+        setStatus("手势识别运行异常 · " + (e?.message || e), "error");
+        showToast("手势识别运行异常，请刷新页面重试", 4800);
+      }
       return;
     }
 
@@ -1346,10 +1391,14 @@ function startLoop() {
     recognize(learnLm || null);
     if (!coreGesture) applyTakeover();
 
-    drawOverlay(landmarks);
-    drawTrail();
-    updateHUD();
     watchOkPulse();
+    try {
+      drawOverlay(landmarks);
+      drawTrail();
+      updateHUD();
+    } catch (e) {
+      console.error("drawGestureFeedback", e);
+    }
     updateTrainer(t);
   }
   requestAnimationFrame(frame);
@@ -1371,6 +1420,8 @@ document.addEventListener("keydown", (e) => {
 });
 
 console.log("✅ 全部交互已绑定");
+
+
 
 
 
