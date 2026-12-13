@@ -24,11 +24,12 @@ export const gesture = {
   palmY: 0,
   palmPath: [],         // 手掌运动路径 [{x,y,t}]，用于拖尾
   pathActive: false,
-  // OK 手势：粒子隐去 + 中央随机文案
-  ok: false,            // 是否识别到 OK 手势
-  okPulse: 0,           // 每次新触发 OK 递增，供文案层做一次性出场动画
+  // ✌ 手势：粒子隐去 + 中央随机文案
+  peace: false,         // 是否识别到 ✌ 手势
+  ok: false,            // 兼容字段，与 peace 同步
+  okPulse: 0,           // 每次新触发 ✌ 递增，供文案层做一次性出场动画
   wishActive: false,    // 文案正在展示（含手势收回后的展示期），粒子据此保持隐去
-  mode: "idle",         // idle | fist | open | pinch | point | spin | ok
+  mode: "idle",         // idle | fist | open | pinch | point | spin | ok(✌)
   // 机器学习手势识别（gesture-learn.js 每帧写入）
   mlLabel: "",          // 当前识别出的类别 key
   mlConfidence: 0,      // 置信度 0..1

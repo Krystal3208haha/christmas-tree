@@ -21,8 +21,29 @@ export const CLASSES = [
   { key: "open",  name: "张开",       short: "张",   color: "#d9b370" },
   { key: "pinch", name: "捏合",       short: "捏",   color: "#7ec8a0" },
   { key: "point", name: "食指",       short: "指",   color: "#8fb8e8" },
-  { key: "ok",    name: "OK",         short: "OK",   color: "#f0cf7a" },
+  { key: "ok",    name: "比耶 ✌",     short: "✌",   color: "#f0cf7a" },
 ];
+
+/**
+ * 规则层 ✌ 判定。保留严格/宽松两档，给 app.js 做迟滞防抖。
+ * 返回的 gap 是食指尖到中指尖的距离（按掌长归一化）。
+ */
+export function detectPeacePose(lm, exts, scale, pinchRatio) {
+  if (!lm || lm.length < 21 || !Array.isArray(exts) || exts.length < 4) {
+    return { strict: false, loose: false, gap: 0 };
+  }
+  const palm = Math.max(Number(scale) || 0, 1e-6);
+  const gap = Math.hypot(lm[8].x - lm[12].x, lm[8].y - lm[12].y) / palm;
+  const ringPinkyCurled = exts[2] < 0.42 && exts[3] < 0.42;
+  return {
+    gap,
+    strict: exts[0] > 0.62 && exts[1] > 0.62
+      && ringPinkyCurled && gap > 0.22 && pinchRatio > 0.50,
+    loose: exts[0] > 0.50 && exts[1] > 0.50
+      && exts[2] < 0.50 && exts[3] < 0.50
+      && gap > 0.15 && pinchRatio > 0.42,
+  };
+}
 const CLASS_KEYS = CLASSES.map(c => c.key);
 const KEY_INDEX = Object.fromEntries(CLASS_KEYS.map((k, i) => [k, i]));
 
@@ -314,7 +335,7 @@ function saveCfg() { try { localStorage.setItem(LS_CFG, JSON.stringify(config));
 
 let lastPrediction = null;
 let lastFeatures = null;
-let mlOkPrev = false;      // ML 侧 OK 边沿检测（接管模式下触发文案）
+let mlOkPrev = false;      // ML 侧 ✌ 边沿检测（接管模式下触发文案）
 
 // —— 切换手势时的「接管保持」：低置信度过渡帧不立刻退回规则层 ——
 let takeoverHold = "";     // 最近一次稳定接管的类别
@@ -335,6 +356,7 @@ export function recognize(landmarks) {
   gesture.mlLabel = pred ? pred.label : "";
   gesture.mlConfidence = pred ? pred.confidence : 0;
   gesture.mlPrediction = pred;
+  if (!pred) { gesture.peace = false; gesture.ok = false; }
   return pred;
 }
 
@@ -394,13 +416,14 @@ export function applyTakeover() {
 
   gesture.pinch = L === "pinch";
   gesture.point = L === "point";
-  gesture.ok = L === "ok";
+  gesture.peace = L === "ok";
+  gesture.ok = gesture.peace;
   // 握拳 / 张开 → 覆盖 openness，驱动聚合 / 散开
   if (L === "fist") gesture.openness = 0.12;
   else if (L === "open") gesture.openness = 0.92;
-  gesture.mode = gesture.ok ? "ok" : gesture.point ? "point"
+  gesture.mode = gesture.peace ? "ok" : gesture.point ? "point"
     : gesture.pinch ? "pinch" : L === "fist" ? "fist" : L === "open" ? "open" : gesture.mode;
-  // ML 识别到 OK 的上升沿 → 递增 okPulse，复用现有文案触发链
+  // ML 识别到 ✌ 的上升沿 → 递增 okPulse，复用现有心愿触发链
   const mlOkNow = L === "ok";
   if (mlOkNow && !mlOkPrev) gesture.okPulse++;
   mlOkPrev = mlOkNow;

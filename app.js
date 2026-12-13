@@ -4,7 +4,10 @@
 import { bootScene, addPhoto, removePhoto, getScreenPhotos, highlightPhoto, pulsePhoto } from "./main.js";
 import { HandLandmarker, FilesetResolver } from "./vendor/mediapipe/vision_bundle.mjs";
 import { gesture, photos, bus } from "./store.js";
-import { recognize, applyTakeover, updateTrainer, initTrainer, showTrainer, resetRecognition, setPreviewMode, togglePreviewMode, config as learnConfig } from "./gesture-learn.js";
+import {
+  recognize, applyTakeover, updateTrainer, initTrainer, showTrainer, resetRecognition,
+  setPreviewMode, togglePreviewMode, detectPeacePose, config as learnConfig,
+} from "./gesture-learn.js";
 
 console.log("✅ app.js loaded");
 
@@ -73,9 +76,34 @@ const els = {
 
 /* --------------------- 状态 --------------------- */
 let handLandmarker = null;
-let modelResolve;
-const modelReady = new Promise((res) => { modelResolve = res; });
+let modelLoadPromise = null;
 let modelOk = false;
+const MODEL_CREATE_TIMEOUT_MS = 120000;
+const MODEL_GPU_TIMEOUT_MS = 20000;
+const isMobileDevice = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+  || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+
+function withTimeout(promise, ms, message) {
+  let timer;
+  return Promise.race([
+    Promise.resolve(promise).finally(() => clearTimeout(timer)),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), ms);
+    }),
+  ]);
+}
+
+function ensureHandModel() {
+  if (handLandmarker) return Promise.resolve(true);
+  if (!modelLoadPromise) {
+    modelLoadPromise = loadHandModel().then((ok) => {
+      if (!ok) modelLoadPromise = null;
+      return ok;
+    });
+  }
+  return modelLoadPromise;
+}
+
 let stream = null;
 let loopRunning = false;
 let lastVideoTime = -1;
@@ -83,18 +111,18 @@ let overlayCtx = els.overlay.getContext("2d");
 let trailCtx = els.trail.getContext("2d");
 const pinchStates = [false, false];
 const pointStates = [false, false];   // 指向迟滞状态，防止边界抖动
-const okStates = [false, false];      // OK 迟滞状态
+const peaceStates = [false, false];   // ✌ 迟滞状态
 // 迟滞「宽松保持」的最长时长：超过就强制过期清零。
 // 根因：宽松保持条件让旧手势赖着不走，以前只有「手移出画面」的无手分支才清零，
 // 所以切换手势必须把手移出去。现在超时自动过期，切换无需再移手。
 const HYST_HOLD_MS = 140;
 const pinchSince = [0, 0];
 const pointSince = [0, 0];
-const okSince = [0, 0];
+const peaceSince = [0, 0];
 let viewerState = { open: false, id: null, anim: null, capAnim: null, closeAnim: null };
 let viewerAutoCloseTimer = null;
 
-// OK 文案展示状态
+// ✌ 文案展示状态
 let wishAnimating = false;
 let lastWishIndex = -1;
 
@@ -104,8 +132,8 @@ let smoothScale = 1;
 let lastPalmAngle = null;
 let lastPalmAngleTime = 0;
 let smoothSpin = 0;
-let okPrev = false;          // 上一帧 OK 状态，用于边沿触发
-let okCooldownUntil = 0;     // OK 触发冷却
+let peacePrev = false;       // 上一帧 ✌ 状态，用于边沿触发
+let peaceCooldownUntil = 0;  // ✌ 触发冷却
 let currentLandmarks = [];  // 当前帧手部关键点，供全屏追踪可视化使用
 let leadHandIdx = 0;        // 主导手索引（做「9」手势检测用）
 let trackingVisible = true; // 全屏追踪可视化开关（V 键切换）
@@ -125,12 +153,12 @@ const now = () => performance.now();
 function resetGestureState() {
   pinchStates[0] = pinchStates[1] = false;
   pointStates[0] = pointStates[1] = false;
-  okStates[0] = okStates[1] = false;
+  peaceStates[0] = peaceStates[1] = false;
   pinchSince[0] = pinchSince[1] = 0;
   pointSince[0] = pointSince[1] = 0;
-  okSince[0] = okSince[1] = 0;
-  okPrev = false;
-  okCooldownUntil = 0;
+  peaceSince[0] = peaceSince[1] = 0;
+  peacePrev = false;
+  peaceCooldownUntil = 0;
   lastPalmAngle = null;
   lastPalmAngleTime = 0;
   smoothSpin = 0;
@@ -181,12 +209,12 @@ window.addEventListener("keydown", (e) => {
 bus.on("ui:reset-gesture", () => {
   pinchStates[0] = pinchStates[1] = false;
   pointStates[0] = pointStates[1] = false;
-  okStates[0] = okStates[1] = false;
+  peaceStates[0] = peaceStates[1] = false;
   pinchSince[0] = pinchSince[1] = 0;
   pointSince[0] = pointSince[1] = 0;
-  okSince[0] = okSince[1] = 0;
-  okPrev = false;
-  okCooldownUntil = 0;
+  peaceSince[0] = peaceSince[1] = 0;
+  peacePrev = false;
+  peaceCooldownUntil = 0;
   lastPalmAngle = null;
   lastPalmAngleTime = 0;
   smoothSpin = 0;
@@ -303,6 +331,7 @@ function setStatus(text, kind = "") {
 }
 
 async function loadHandModel() {
+  if (handLandmarker) return true;
   setStatus("正在准备手势识别…");
   const opts = (delegate) => ({
     baseOptions: { modelAssetPath: "./hand_landmarker.task", delegate },
@@ -313,28 +342,49 @@ async function loadHandModel() {
     minTrackingConfidence: 0.5,
   });
   try {
-    // 本地 WASM 目录；自动探测 SIMD 支持并加载对应文件
-    const vision = await FilesetResolver.forVisionTasks("./vendor/mediapipe/wasm");
+    setStatus("正在加载手势运行库…");
+    const vision = await withTimeout(
+      FilesetResolver.forVisionTasks("./vendor/mediapipe/wasm"),
+      isMobileDevice ? 60000 : 30000,
+      "手势运行库加载超时"
+    );
+
+    // 手机上优先 CPU，规避部分 iOS/Android 浏览器 GPU 初始化卡住的问题。
+    const primaryDelegate = isMobileDevice ? "CPU" : "GPU";
+    setStatus("正在初始化手势模型（" + primaryDelegate + "）…");
     try {
-      handLandmarker = await HandLandmarker.createFromOptions(vision, opts("GPU"));
+      handLandmarker = await withTimeout(
+        HandLandmarker.createFromOptions(vision, opts(primaryDelegate)),
+        primaryDelegate === "GPU" ? MODEL_GPU_TIMEOUT_MS : MODEL_CREATE_TIMEOUT_MS,
+        primaryDelegate + " 模型初始化超时"
+      );
     } catch (e) {
+      if (primaryDelegate !== "GPU") throw e;
       console.warn("GPU 推理不可用，回退 CPU", e);
-      // GPU 失败后需要重新获取 wasm 文件集，否则 GPU 上下文可能已污染
-      const visionCpu = await FilesetResolver.forVisionTasks("./vendor/mediapipe/wasm");
-      handLandmarker = await HandLandmarker.createFromOptions(visionCpu, opts("CPU"));
+      setStatus("GPU 初始化超时，正在切换 CPU…");
+      const visionCpu = await withTimeout(
+        FilesetResolver.forVisionTasks("./vendor/mediapipe/wasm"),
+        30000,
+        "CPU 运行库加载超时"
+      );
+      handLandmarker = await withTimeout(
+        HandLandmarker.createFromOptions(visionCpu, opts("CPU")),
+        MODEL_CREATE_TIMEOUT_MS,
+        "CPU 模型初始化超时"
+      );
     }
     modelOk = true;
     setStatus("手势识别已就绪 · 点击开启摄像头", "ready");
   } catch (err) {
     console.error("手势模型加载失败", err);
+    handLandmarker = null;
     modelOk = false;
-    setStatus("手势模型加载失败 · 请刷新重试或使用漫游模式", "error");
-    showToast("手势模型加载失败，请刷新页面重试", 4500);
-  } finally {
-    modelResolve?.(modelOk);
+    setStatus("手势模型加载失败 · 可点击摄像头重试或使用漫游模式", "error");
+    showToast("手势模型加载失败：" + (err?.message || err), 5200);
   }
+  return modelOk;
 }
-loadHandModel();
+ensureHandModel();
 
 /* ============================================================
    三、手势分类
@@ -404,18 +454,13 @@ function classifyHand(lm, handIdx) {
   if (fingersCurled) pinch = false;          // 握拳优先，绝不判为捏合
   pinchStates[handIdx] = pinch;
 
-  // 标准 OK 手势：拇指(4)+食指(8)捏成圈，中指(12)/无名指(16)/小指(20)三指伸直向上。
-  //   判据：圈(拇指食指近) + 中无小三指伸直 + 食指相对弯曲（凑向拇指成圈）。
-  //   带迟滞防止抖动。
-  const ringClosed = pinchRatio < 0.55;                 // 拇指食指成圈
-  const threeFingersUp = exts[1] > 0.52 && exts[2] > 0.52 && exts[3] > 0.52;
-  const okCircle = ringClosed && threeFingersUp;
-  const wasOk = okStates[handIdx];
-  const okStrict = okCircle;
-  const okLoose = pinchRatio < 0.68 && exts[1] > 0.44 && exts[2] > 0.44 && exts[3] > 0.44;
-  let ok = wasOk ? okLoose : okStrict;
-  if (okStrict) okSince[handIdx] = tHand;
-  else if (wasOk && tHand - okSince[handIdx] > HYST_HOLD_MS) ok = false;
+  // ✌ 手势：食指 + 中指伸直，无名指 + 小指收起，两指尖形成明显 V 形。
+  //   拇指不要和食指捏合，避免与旧的 OK/捏合动作冲突。
+  const peacePose = detectPeacePose(lm, exts, scale, pinchRatio);
+  const wasPeace = peaceStates[handIdx];
+  let peace = wasPeace ? peacePose.loose : peacePose.strict;
+  if (peacePose.strict) peaceSince[handIdx] = tHand;
+  else if (wasPeace && tHand - peaceSince[handIdx] > HYST_HOLD_MS) peace = false;
 
   // 指向（伸食指）：食指指尖明显比其余三指伸得更远，且食指关节够直。
   //   这样即使手掌侧转/其余三指自然半弯，也能稳定识别，不再被误判为「旋掌」。
@@ -428,9 +473,9 @@ function classifyHand(lm, handIdx) {
   else if (wasPoint && tHand - pointSince[handIdx] > HYST_HOLD_MS) point = false;
   pointStates[handIdx] = point;
 
-  // 互斥：OK(心愿文案) 优先，抑制指向/捏合，避免一个手势同时触发多种效果。
-  if (ok) { point = false; pinch = false; }
-  okStates[handIdx] = ok;
+  // 互斥：✌(心愿文案) 优先，抑制指向/捏合，避免一个手势同时触发多种效果。
+  if (peace) { point = false; pinch = false; }
+  peaceStates[handIdx] = peace;
 
   const cx = (lm[0].x + lm[5].x + lm[9].x + lm[13].x + lm[17].x) / 5;
   const cy = (lm[0].y + lm[5].y + lm[9].y + lm[13].y + lm[17].y) / 5;
@@ -449,7 +494,7 @@ function classifyHand(lm, handIdx) {
   const palmAngle = angleH + diff * 0.5;
 
   return {
-    openness, pinch, point, ok, indexBend, indexReach, palmAngle, exts, thumbOpen, pinchRatio,
+    openness, pinch, point, peace, ok: peace, indexBend, indexReach, palmAngle, exts, thumbOpen, pinchRatio,
     palm: { x: cx, y: cy },
     pinchPoint: { x: (lm[4].x + lm[8].x) / 2, y: (lm[4].y + lm[8].y) / 2 },
     index: { x: lm[8].x, y: lm[8].y },
@@ -473,15 +518,16 @@ function updateGesture(results) {
     gesture.scale = smoothScale;
     gesture.spin = smoothSpin;
     gesture.spinActive = false;
+    gesture.peace = false;
     gesture.ok = false;
-    okPrev = false;
+    peacePrev = false;
     lastPalmAngle = null;
     pointStates[0] = pointStates[1] = false;
     pinchStates[0] = pinchStates[1] = false;
-    okStates[0] = okStates[1] = false;
+    peaceStates[0] = peaceStates[1] = false;
     pointSince[0] = pointSince[1] = 0;
     pinchSince[0] = pinchSince[1] = 0;
-    okSince[0] = okSince[1] = 0;
+    peaceSince[0] = peaceSince[1] = 0;
     gesture.pathActive = false;
     gesture.mode = "idle";
     renderDebug("未检测到手\n把手伸到摄像头前试试");
@@ -489,26 +535,27 @@ function updateGesture(results) {
   }
 
   const hs = list.map((lm, i) => classifyHand(lm, i));
-  for (let i = hs.length; i < 2; i++) { pinchStates[i] = false; pointStates[i] = false; okStates[i] = false; }
+  for (let i = hs.length; i < 2; i++) { pinchStates[i] = false; pointStates[i] = false; peaceStates[i] = false; }
 
   // 平滑张合度与缩放，消除识别抖动
   const rawOpenness = hs.reduce((s, h) => s + h.openness, 0) / hs.length;
   smoothOpenness += (rawOpenness - smoothOpenness) * 0.32;
   gesture.openness = smoothOpenness;
-  const okNow = hs.some(h => h.ok);
-  gesture.pinch = hs.some(h => h.pinch) && !okNow;
-  gesture.point = hs.some(h => h.point) && !okNow;
-  gesture.ok = okNow;
+  const peaceNow = hs.some(h => h.peace);
+  gesture.pinch = hs.some(h => h.pinch) && !peaceNow;
+  gesture.point = hs.some(h => h.point) && !peaceNow;
+  gesture.peace = peaceNow;
+  gesture.ok = peaceNow; // 兼容原有心愿/粒子散开链路
 
-  // OK 手势：从无到有时发一次脉冲（带冷却，避免持续触发）
+  // ✌ 手势：从无到有时发一次脉冲（带冷却，避免持续触发）
   // 接管模式下交给 ML 层的边沿触发，这里跳过，避免同一手势触发两次文案
-  const tOk = now();
+  const tPeace = now();
   const mlDriving = learnConfig.takeover && !learnConfig.previewMode;
-  if (okNow && !okPrev && tOk > okCooldownUntil && !mlDriving) {
+  if (peaceNow && !peacePrev && tPeace > peaceCooldownUntil && !mlDriving) {
     gesture.okPulse++;
-    okCooldownUntil = tOk + 2600;
+    peaceCooldownUntil = tPeace + 2600;
   }
-  okPrev = okNow;
+  peacePrev = peaceNow;
 
   // 主导手：优先正在指向的，其次捏合的
   let pointerIdx = hs.findIndex(h => h.point);
@@ -517,7 +564,6 @@ function updateGesture(results) {
   leadHandIdx = pointerIdx;
   const pointer = hs[pointerIdx] || hs[0];
   const pincer = hs.find(h => h.pinch) || pointer;
-  const okHand = hs.find(h => h.ok) || pointer;
 
   // —— 手掌顺/逆时针旋转 → 角速度 ——
   // 用「手腕(0)→中指根(9)」主轴与「食指根(5)→小指根(17)」横轴的组合角，
@@ -545,9 +591,9 @@ function updateGesture(results) {
     }
   }
   // 旋转与「食指主导」手势互斥：
-  //   伸食指 / 捏合 / OK 时，掌心角度的变化不该被当成「旋掌」，
+  //   伸食指 / 捏合 / 比耶时，掌心角度的变化不该被当成「旋掌」，
   //   避免「明明是伸食指却被识别成向右旋转」。
-  const indexLeading = gesture.point || gesture.pinch || gesture.ok;
+  const indexLeading = gesture.point || gesture.pinch || gesture.peace;
   if (indexLeading) { smoothSpin = 0; spinActive = false; }
   if (!spinActive) smoothSpin *= 0.94;
   lastPalmAngle = pa;
@@ -585,8 +631,8 @@ function updateGesture(results) {
   if (gesture.palmPath.length > 48) gesture.palmPath.shift();
   gesture.pathActive = gesture.palmPath.length > 3;
 
-  // 模式优先级：OK > 指向 > 捏合 > 旋转 > 握拳/张开
-  gesture.mode = gesture.ok ? "ok"
+  // 模式优先级：✌ > 指向 > 捏合 > 旋转 > 握拳/张开
+  gesture.mode = gesture.peace ? "ok"
     : gesture.point ? "point"
     : gesture.pinch ? "pinch"
     : gesture.spinActive ? "spin"
@@ -597,10 +643,10 @@ function updateGesture(results) {
     const fmt = (h, i) => `手${i} 指[${h.exts.map(e => e.toFixed(2)).join(" ")}] ` +
       `弯${h.indexBend.toFixed(0)}° 伸距${(h.indexReach || 0).toFixed(2)} ` +
       `圈${h.pinchRatio.toFixed(2)} ` +
-      `${h.point ? "●指" : "○"}${h.pinch ? "捏" : ""}${h.ok ? "OK" : ""} 张${h.openness.toFixed(2)}`;
+      `${h.point ? "●指" : "○"}${h.pinch ? "捏" : ""}${h.peace ? "✌" : ""} 张${h.openness.toFixed(2)}`;
     const lines = hs.map(fmt);
-    lines.push(`→ 模式 ${gesture.mode}  指${gesture.point ? "✓" : "✗"} OK${gesture.ok ? "✓" : "✗"} 旋${gesture.spin.toFixed(2)}`);
-    lines.push(`OK: 中无小三指>0.52 + 拇指食指成圈`);
+    lines.push(`→ 模式 ${gesture.mode}  指${gesture.point ? "✓" : "✗"} ✌${gesture.peace ? "✓" : "✗"} 旋${gesture.spin.toFixed(2)}`);
+    lines.push(`✌: 食中指伸出 + 无名小指收起`);
     lines.push(`指: 弯>145° 伸距>1.22`);
     renderDebug(lines.join("\n"));
   }
@@ -787,7 +833,7 @@ function updateHUD() {
     pinch: ["捏合 · 悬浮", "星光悬停散开，看着这棵树", 0.9],
     spin: ["旋掌 · 转动", "顺 / 逆时针转动手掌，让树旋转", 0.7],
     point: ["指尖 · 牵引", "食指牵引星光，让光随笔尖流动", 1],
-    ok: ["OK · 心愿", "星光四散，一句只给你的话", 1],
+    ok: ["✌ · 心愿", "比个耶，星光四散浮现心愿", 1],
   }[gesture.mode] || ["等待手势", "", 0.2];
 
   els.gestureTitle.textContent = label[0];
@@ -810,7 +856,7 @@ function updateHUD() {
 const VIEWER_SHOW_MS = 3000;   // 大图展示多久后自动关闭
 
 /* ============================================================
-   六·五、OK 手势 —— 粒子四散 + 中央随机文案
+   六·五、✌ 手势 —— 粒子四散 + 中央随机文案
    ============================================================ */
 // 小众、简洁、克制的高级短句（中文 + 一句英文落款）
 const WISHES = [
@@ -1138,23 +1184,41 @@ function enterExperience(withCamera) {
   showWelcomeOnce();
 }
 
-async function startCamera() {
-  if (stream) { enterExperience(true); startLoop(); return; }
+async function activateHandTracking() {
+  if (handLandmarker) {
+    startLoop();
+    if (stream) setStatus("手势识别已就绪 · 手势控制已启用", "ready");
+    return true;
+  }
+  if (stream) setStatus("摄像头已开启 · 正在准备手势识别…");
+  const ok = await ensureHandModel();
+  if (!ok || !handLandmarker) {
+    if (stream) setStatus("摄像头已开启 · 手势模型加载失败，可点击摄像头重试", "error");
+    return false;
+  }
+  startLoop();
+  if (stream) {
+    setStatus("手势识别已就绪 · 手势控制已启用", "ready");
+    showToast("手势识别已就绪 · 握拳、张开或比耶试试 ✦", 3600);
+  }
+  return true;
+}
 
-  // 模型未就绪时先等待，而不是静默无响应
-  if (!handLandmarker) {
-    els.startLabel.textContent = "模型加载中…";
-    setStatus("手势模型加载中，请稍候…");
-    const ok = await modelReady;
-    if (!ok || !handLandmarker) {
-      els.startLabel.textContent = "开启摄像头";
-      showToast("手势模型加载失败，请刷新页面重试", 4500);
-      return;
-    }
+async function startCamera() {
+  // 已开摄像头但模型失败时，再次点击摄像头会重试模型。
+  if (stream) {
+    enterExperience(true);
+    startLoop();
+    await activateHandTracking();
+    return;
   }
 
+  // 关键：先 getUserMedia，再等待大模型。避免手机浏览器因等待过久而丢失点击授权。
   els.startLabel.textContent = "正在开启…";
   try {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error("当前浏览器不支持摄像头，请使用 Safari 或 Chrome 打开");
+    }
     stream = await navigator.mediaDevices.getUserMedia({
       video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
       audio: false,
@@ -1167,10 +1231,15 @@ async function startCamera() {
     lastVideoTime = -1;
     enterExperience(true);
     startLoop();
-    showToast("摄像头已开启 · 试试握拳与张开 ✦", 3600);
+    showToast(handLandmarker ? "摄像头已开启 · 手势控制已启用 ✦" : "摄像头已开启 · 正在准备手势识别…", 3600);
+    await activateHandTracking();
   } catch (e) {
     console.error(e);
-    showToast("摄像头开启失败：" + (e.message || e.name), 4200);
+    if (stream) {
+      stream.getTracks().forEach(track => track.stop());
+      stream = null;
+    }
+    showToast("摄像头开启失败：" + (e.message || e.name), 5200);
   }
   els.startLabel.textContent = "开启摄像头";
 }
@@ -1184,8 +1253,9 @@ els.startDemo.addEventListener("click", () => {
 els.cameraToggle.addEventListener("click", () => {
   if (stream) {
     els.cameraPanel.classList.toggle("is-visible");
+    if (!handLandmarker) activateHandTracking();
   } else {
-    setStatus(handLandmarker ? "点击开启摄像头" : "手势模型加载中…", handLandmarker ? "ready" : "");
+    setStatus(handLandmarker ? "点击开启摄像头" : "正在准备手势识别…", handLandmarker ? "ready" : "");
     startCamera();
   }
 });
@@ -1273,3 +1343,4 @@ document.addEventListener("keydown", (e) => {
 });
 
 console.log("✅ 全部交互已绑定");
+
