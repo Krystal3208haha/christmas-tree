@@ -107,6 +107,8 @@ function ensureHandModel() {
 let stream = null;
 let loopRunning = false;
 let lastVideoTime = -1;
+let lastDetectAt = -1;
+const DETECT_INTERVAL_MS = isMobileDevice ? 50 : 0;
 let overlayCtx = els.overlay.getContext("2d");
 let trailCtx = els.trail.getContext("2d");
 const pinchStates = [false, false];
@@ -335,7 +337,7 @@ async function loadHandModel() {
   setStatus("正在准备手势识别…");
   const opts = (delegate) => ({
     baseOptions: { modelAssetPath: "./hand_landmarker.task", delegate },
-    numHands: 2,
+    numHands: 1,
     runningMode: "VIDEO",
     minHandDetectionConfidence: 0.55,
     minHandPresenceConfidence: 0.55,
@@ -425,6 +427,11 @@ function classifyHand(lm, handIdx) {
   }
   const openness = total / 4;
 
+  // 核心动作先用明确姿态判断，避免只靠连续张合度造成“手动了但树不动”。
+  const fist = openness < 0.30
+    || (exts[0] < 0.36 && exts[1] < 0.36 && exts[2] < 0.42 && exts[3] < 0.46);
+  const openPalm = exts[0] > 0.56 && exts[1] > 0.56 && exts[2] > 0.56 && exts[3] > 0.56;
+
   const idx = exts[0];
   const othersMax = Math.max(exts[1], exts[2], exts[3]);
   const othersAvg = (exts[1] + exts[2] + exts[3]) / 3;
@@ -494,7 +501,8 @@ function classifyHand(lm, handIdx) {
   const palmAngle = angleH + diff * 0.5;
 
   return {
-    openness, pinch, point, peace, ok: peace, indexBend, indexReach, palmAngle, exts, thumbOpen, pinchRatio,
+    openness, fist, openPalm, pinch, point, peace, ok: peace,
+    indexBend, indexReach, palmAngle, exts, thumbOpen, pinchRatio,
     palm: { x: cx, y: cy },
     pinchPoint: { x: (lm[4].x + lm[8].x) / 2, y: (lm[4].y + lm[8].y) / 2 },
     index: { x: lm[8].x, y: lm[8].y },
@@ -520,6 +528,8 @@ function updateGesture(results) {
     gesture.spinActive = false;
     gesture.peace = false;
     gesture.ok = false;
+    gesture.fist = false;
+    gesture.openPalm = false;
     peacePrev = false;
     lastPalmAngle = null;
     pointStates[0] = pointStates[1] = false;
@@ -542,10 +552,14 @@ function updateGesture(results) {
   smoothOpenness += (rawOpenness - smoothOpenness) * 0.32;
   gesture.openness = smoothOpenness;
   const peaceNow = hs.some(h => h.peace);
+  const fistNow = hs.some(h => h.fist);
+  const openNow = hs.some(h => h.openPalm);
   gesture.pinch = hs.some(h => h.pinch) && !peaceNow;
   gesture.point = hs.some(h => h.point) && !peaceNow;
   gesture.peace = peaceNow;
   gesture.ok = peaceNow; // 兼容原有心愿/粒子散开链路
+  gesture.fist = fistNow;
+  gesture.openPalm = openNow;
 
   // ✌ 手势：从无到有时发一次脉冲（带冷却，避免持续触发）
   // 接管模式下交给 ML 层的边沿触发，这里跳过，避免同一手势触发两次文案
@@ -576,13 +590,13 @@ function updateGesture(results) {
     if (d > Math.PI) d -= Math.PI * 2;
     if (d < -Math.PI) d += Math.PI * 2;
     // 角度死区：滤掉手掌静止时的微小抖动（原来 0.005 太小，静止也会让树缓慢自转）
-    if (Math.abs(d) > 0.014) {
+    if (Math.abs(d) > 0.009) {
       const dtSec = Math.max((tNow - lastPalmAngleTime) / 1000, 0.016);
       // 对称增益：两个方向用同样的放大系数，避免左小右大
-      const SPIN_GAIN = 1.7;
+      const SPIN_GAIN = 2.0;
       let rawSpin = clamp((d / dtSec) * SPIN_GAIN, -3.2, 3.2);
       // 速度级死区：极慢的角度漂移也不算"在转"，进一步稳住静止画面
-      if (Math.abs(rawSpin) < 0.28) rawSpin = 0;
+      if (Math.abs(rawSpin) < 0.18) rawSpin = 0;
       // 镜像：屏幕左右翻转，旋转方向反向符合直觉
       smoothSpin += (-rawSpin - smoothSpin) * 0.5;
       spinActive = Math.abs(rawSpin) > 0;
@@ -593,13 +607,14 @@ function updateGesture(results) {
   // 旋转与「食指主导」手势互斥：
   //   伸食指 / 捏合 / 比耶时，掌心角度的变化不该被当成「旋掌」，
   //   避免「明明是伸食指却被识别成向右旋转」。
-  const indexLeading = gesture.point || gesture.pinch || gesture.peace;
+  // 比耶和握拳时不做旋掌；普通张开手掌旋转时直接驱动树。
+  const indexLeading = gesture.peace || gesture.fist;
   if (indexLeading) { smoothSpin = 0; spinActive = false; }
   if (!spinActive) smoothSpin *= 0.94;
   lastPalmAngle = pa;
   lastPalmAngleTime = tNow;
   gesture.spin = smoothSpin;
-  gesture.spinActive = Math.abs(smoothSpin) > 0.1 && !indexLeading;
+  gesture.spinActive = Math.abs(smoothSpin) > 0.06 && !indexLeading;
   if (!gesture.spinActive) gesture.spin = 0;
 
   // 镜像到用户看到的画面
@@ -631,11 +646,13 @@ function updateGesture(results) {
   if (gesture.palmPath.length > 48) gesture.palmPath.shift();
   gesture.pathActive = gesture.palmPath.length > 3;
 
-  // 模式优先级：✌ > 指向 > 捏合 > 旋转 > 握拳/张开
+  // 模式优先级：✌ > 旋掌 > 握拳 > 张开 > 其余细分手势
   gesture.mode = gesture.peace ? "ok"
+    : gesture.spinActive ? "spin"
+    : gesture.fist ? "fist"
+    : gesture.openPalm ? "open"
     : gesture.point ? "point"
     : gesture.pinch ? "pinch"
-    : gesture.spinActive ? "spin"
     : gesture.openness < 0.32 ? "fist"
     : "open";
 
@@ -645,7 +662,7 @@ function updateGesture(results) {
       `圈${h.pinchRatio.toFixed(2)} ` +
       `${h.point ? "●指" : "○"}${h.pinch ? "捏" : ""}${h.peace ? "✌" : ""} 张${h.openness.toFixed(2)}`;
     const lines = hs.map(fmt);
-    lines.push(`→ 模式 ${gesture.mode}  指${gesture.point ? "✓" : "✗"} ✌${gesture.peace ? "✓" : "✗"} 旋${gesture.spin.toFixed(2)}`);
+    lines.push(`→ 模式 ${gesture.mode}  拳${gesture.fist ? "✓" : "✗"} 张${gesture.openPalm ? "✓" : "✗"} ✌${gesture.peace ? "✓" : "✗"} 旋${gesture.spin.toFixed(2)}`);
     lines.push(`✌: 食中指伸出 + 无名小指收起`);
     lines.push(`指: 弯>145° 伸距>1.22`);
     renderDebug(lines.join("\n"));
@@ -1220,7 +1237,12 @@ async function startCamera() {
       throw new Error("当前浏览器不支持摄像头，请使用 Safari 或 Chrome 打开");
     }
     stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
+      video: {
+        facingMode: "user",
+        width: { ideal: isMobileDevice ? 480 : 640 },
+        height: { ideal: isMobileDevice ? 360 : 480 },
+        frameRate: { ideal: 24, max: 30 },
+      },
       audio: false,
     });
     els.webcam.srcObject = stream;
@@ -1229,6 +1251,7 @@ async function startCamera() {
     els.overlay.height = els.webcam.videoHeight || 720;
     els.webcam.classList.add("is-playing");
     lastVideoTime = -1;
+    lastDetectAt = -1;
     enterExperience(true);
     startLoop();
     showToast(handLandmarker ? "摄像头已开启 · 手势控制已启用 ✦" : "摄像头已开启 · 正在准备手势识别…", 3600);
@@ -1300,7 +1323,9 @@ function startLoop() {
   function frame(t) {
     requestAnimationFrame(frame);
     if (!stream || !handLandmarker || els.webcam.readyState < 2) return;
+    if (DETECT_INTERVAL_MS && t - lastDetectAt < DETECT_INTERVAL_MS) return;
     if (els.webcam.currentTime === lastVideoTime) return;
+    lastDetectAt = t;
     lastVideoTime = els.webcam.currentTime;
 
     let results;
@@ -1313,10 +1338,13 @@ function startLoop() {
 
     const landmarks = updateGesture(results);
 
+    // 核心四动作优先走规则层；即使 ML 接管开启，也不会覆盖已经明确识别的手势。
+    const coreGesture = gesture.peace || gesture.fist || gesture.openPalm || gesture.spinActive;
+
     // —— 机器学习识别：对主导手提取特征 → 预测 → 可选接管 ——
     const learnLm = currentLandmarks[leadHandIdx] || currentLandmarks[0];
     recognize(learnLm || null);
-    applyTakeover();
+    if (!coreGesture) applyTakeover();
 
     drawOverlay(landmarks);
     drawTrail();
@@ -1343,4 +1371,6 @@ document.addEventListener("keydown", (e) => {
 });
 
 console.log("✅ 全部交互已绑定");
+
+
 

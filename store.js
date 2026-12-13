@@ -8,6 +8,8 @@ export const gesture = {
   handPresent: false,   // 是否检测到手
   handCount: 0,         // 0 / 1 / 2
   openness: 0,          // 0=握拳 … 1=完全张开（取所有手的平均）
+  fist: false,          // 明确识别到握拳姿态
+  openPalm: false,      // 明确识别到五指张开姿态
   spread: 0,            // 0=聚合成树 … 1=完全散开（平滑插值后的目标）
   scale: 1,             // 由双手间距 / 张合度推导的整体缩放
   spin: 0,              // 手掌顺逆时针旋转角速度（rad/s），驱动树体旋转
@@ -62,3 +64,4 @@ export const bus = {
 export const ui = {
   toast: (msg, dur) => bus.emit("ui:toast", { msg, dur }),
 };
+

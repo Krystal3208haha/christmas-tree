@@ -509,14 +509,16 @@ function animate() {
   const dt = Math.min(clock.getDelta(), 0.05);
   const time = clock.getElapsedTime();
 
-  // 手势 → 形态
+  // 手势 → 形态：先看明确姿态，连续张合度只作为补充
   let target = smoothstep(0.16, 0.82, gesture.openness);
   if (!gesture.handPresent) target = 0;
+  if (gesture.mode === "fist") target = 0;              // 握拳：聚合成树
+  else if (gesture.mode === "open") target = 1;         // 张开：散开
   if (gesture.pinch) target = Math.max(target, 0.9);   // 捏合：保持散开
-  if (gesture.ok) target = 1;                          // OK：粒子彻底四散
+  if (gesture.ok) target = 1;                           // ✌：粒子彻底四散
   spreadCur += (target - spreadCur) * (1 - Math.exp(-dt * 4.2));
 
-  // 整体淡出：OK 文案展示期间粒子几乎隐去，让文案成为绝对主角
+  // 整体淡出：✌ 心愿文案展示期间粒子几乎隐去，让文案成为绝对主角
   let fadeTarget = 1;
   if (gesture.wishActive) fadeTarget = 0.06;          // 文案：粒子隐去
   fadeCur += (fadeTarget - fadeCur) * (1 - Math.exp(-dt * (gesture.wishActive ? 4.5 : 3.2)));
@@ -610,3 +612,5 @@ export function bootScene() {
   bus.emit("scene:ready");
   console.log("✅ 螺旋发光粒子场景就绪");
 }
+
+

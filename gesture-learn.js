@@ -34,14 +34,14 @@ export function detectPeacePose(lm, exts, scale, pinchRatio) {
   }
   const palm = Math.max(Number(scale) || 0, 1e-6);
   const gap = Math.hypot(lm[8].x - lm[12].x, lm[8].y - lm[12].y) / palm;
-  const ringPinkyCurled = exts[2] < 0.42 && exts[3] < 0.42;
   return {
     gap,
-    strict: exts[0] > 0.62 && exts[1] > 0.62
-      && ringPinkyCurled && gap > 0.22 && pinchRatio > 0.50,
-    loose: exts[0] > 0.50 && exts[1] > 0.50
-      && exts[2] < 0.50 && exts[3] < 0.50
-      && gap > 0.15 && pinchRatio > 0.42,
+    strict: exts[0] > 0.55 && exts[1] > 0.55
+      && exts[2] < 0.58 && exts[3] < 0.62
+      && gap > 0.14 && pinchRatio > 0.35,
+    loose: exts[0] > 0.45 && exts[1] > 0.45
+      && exts[2] < 0.64 && exts[3] < 0.68
+      && gap > 0.09 && pinchRatio > 0.28,
   };
 }
 const CLASS_KEYS = CLASSES.map(c => c.key);
@@ -746,3 +746,5 @@ function syncCinemaBtn() {
 }
 export function togglePreviewMode() { return setPreviewMode(!config.previewMode); }
 export function isPreviewMode() { return !!config.previewMode; }
+
+
