@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="theme-color" content="#030b08">
 <title>A Christmas Wish · 圣诞的心愿</title>
-<link rel="stylesheet" href="./styles.css?v=20261213c">
+<link rel="stylesheet" href="./styles.css?v=20261213e">
 
 <!-- Three.js 模块映射：全部指向本地 vendor，彻底摆脱 CDN，离线可用 -->
 <script type="importmap">
@@ -68,7 +68,7 @@
         </svg>
       </button>
       <span class="action-rule"></span>
-      <button class="icon-btn icon-btn--wide" id="trainer-btn" title="手势训练师" aria-label="手势训练师">
+      <button class="icon-btn icon-btn--wide" id="trainer-btn" title="手势训练师" aria-label="手势训练师" style="display:none">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
           <path d="M12 3a3 3 0 00-3 3v5a3 3 0 006 0V6a3 3 0 00-3-3z"/><path d="M5 11a7 7 0 0014 0M12 18v3M9 21h6"/>
         </svg>
@@ -346,7 +346,7 @@
         <button class="btn btn--ghost" id="start-demo">无摄像头漫游</button>
       </div>
 
-      <div class="load-status" id="load-status"><i></i><span id="load-status-text">正在准备手势识别…</span></div>
+      <div class="load-status" id="load-status"><i></i><span id="load-status-text">纯视觉识别 · 点击开启摄像头</span></div>
 
       <ul class="intro__legend">
         <li><span class="legend-dot"></span>握拳 · 聚合成树</li>
@@ -357,7 +357,7 @@
 
       <div class="intro__guide">
         <span class="intro__guide-tag"> newcomers · 第一次来</span>
-        <p>进去后，右上角 <b>◉ 净屏观赏</b> 可一键收起所有提示，只留星光与照片；<b>回忆</b> 上传照片，<b>训练师</b> 可教它认得你的手势。</p>
+        <p>进去后，右上角 <b>◉ 净屏观赏</b> 可一键收起所有提示，只留星光与照片；<b>回忆</b> 上传照片；手势识别请让整只手进入摄像头画面。</p>
       </div>
 
       <div class="privacy"><span>✦</span>左侧 <b style="color:var(--gold-bright);font-weight:400">To:</b> 题字可点右上角 ✎ 修改 · 摄像头画面仅在本机处理</div>
@@ -372,7 +372,9 @@
 
 </main>
 
-<script type="module" src="./app.js?v=20261213c"></script>
+<script type="module" src="./app.js?v=20261213e"></script>
 </body>
 </html>
+
+
 

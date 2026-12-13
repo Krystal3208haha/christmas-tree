@@ -6,7 +6,7 @@
 
 [![license](https://img.shields.io/badge/license-MIT-green.svg)](./LICENSE)
 [![three.js](https://img.shields.io/badge/Three.js-r160-blue.svg)](https://threejs.org/)
-[![mediapipe](https://img.shields.io/badge/MediaPipe-Tasks%20Vision-orange.svg)](https://ai.google.dev/edge/mediapipe/solutions/vision)
+[![vision](https://img.shields.io/badge/vision-pure%20JavaScript-green.svg)](#)
 [![platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](#快速开始)
 
 ![运行效果预览](./preview.png)
@@ -20,7 +20,7 @@
 ## ✨ 这棵树能做什么
 
 - 🌲 **28000 粒子的发光圣诞树**：GPU 着色器实时插值，螺旋光带 + 环形光晕 + 树顶心形灯，聚合与四散都极致丝滑。
-- 🖐️ **摄像头手势操控**（基于 MediaPipe 手部关键点）：
+- 🖐️ **摄像头手势操控**（纯 JavaScript 轮廓识别，不加载手势模型）：
   - **握拳** → 粒子聚拢成树
   - **张开手掌** → 散开、缩放、让树在光里舒展
   - **旋掌** → 顺 / 逆时针转动圣诞树
@@ -140,11 +140,11 @@ npx serve .        # 或 python -m http.server 5173
 ├── index.html            页面结构与 UI
 ├── styles.css            全部样式与视觉动效
 ├── main.js               Three.js 场景 / 粒子着色器 / 照片对象
-├── app.js                MediaPipe 手势识别 / 交互主逻辑 / 主循环
+├── app.js                交互主逻辑 / 主循环
 ├── gesture-learn.js      手势训练引擎（k-NN + 轻量神经网络）
 ├── store.js              状态总线与事件总线
 ├── server.js             零依赖静态服务器（含 /api/photos 扫描）
-├── hand_landmarker.task  MediaPipe 手部关键点模型
+├── gesture-vision.js     纯 JavaScript 手形轮廓识别器
 ├── start.bat             Windows 一键启动脚本
 ├── vendor/               本地化依赖（Three.js + MediaPipe WASM）
 │   ├── three/
@@ -173,7 +173,7 @@ npx serve .        # 或 python -m http.server 5173
 ## ❓ 常见问题
 
 **Q：点「开启摄像头」没反应？**  
-A：确认是通过 `http://127.0.0.1:5173` 访问（不是双击 html）；首次要等手势模型加载几秒；浏览器地址栏摄像头图标需设为「允许」。
+A：确认是通过 HTTPS 或 `http://127.0.0.1:5173` 访问；浏览器地址栏摄像头图标需设为「允许」；让整只手进入画面。
 
 **Q：手势识别不准 / 切换卡顿？**  
 A：按 `R` 重置；按 `D` 看调试数值，用「训练师」现场采集校正；每类多采集几个角度的样本。
@@ -210,4 +210,5 @@ A：代码本身跨平台，需通过本地 HTTP 服务器访问；摄像头在�
 *Made with ❤️ for someone special.*
 
 </div>
+
 
