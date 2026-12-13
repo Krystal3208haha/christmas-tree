@@ -4,7 +4,7 @@
 // ============================================================
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { gesture, photos, bus, nextPhotoId } from "./store.js?v=20261213f";
+import { gesture, photos, bus, nextPhotoId } from "./store.js?v=20261213h";
 
 console.log("✅ main.js loaded (螺旋发光粒子版)");
 

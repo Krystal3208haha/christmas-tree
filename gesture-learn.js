@@ -12,7 +12,7 @@
 // 依赖：仅 store.js（读取 gesture 状态写回预测结果）
 // ============================================================
 
-import { gesture, bus } from "./store.js?v=20261213c";
+import { gesture, bus } from "./store.js?v=20261213e";
 
 /* --------------------- 类别定义 --------------------- */
 export const CLASSES = [
@@ -746,5 +746,6 @@ function syncCinemaBtn() {
 }
 export function togglePreviewMode() { return setPreviewMode(!config.previewMode); }
 export function isPreviewMode() { return !!config.previewMode; }
+
 
 

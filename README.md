@@ -6,7 +6,7 @@
 
 [![license](https://img.shields.io/badge/license-MIT-green.svg)](./LICENSE)
 [![three.js](https://img.shields.io/badge/Three.js-r160-blue.svg)](https://threejs.org/)
-[![vision](https://img.shields.io/badge/vision-pure%20JavaScript-green.svg)](#)
+[![vision](https://img.shields.io/badge/vision-MediaPipe%20HandLandmarker-green.svg)](#)
 [![platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](#快速开始)
 
 ![运行效果预览](./preview.png)
@@ -20,7 +20,7 @@
 ## ✨ 这棵树能做什么
 
 - 🌲 **28000 粒子的发光圣诞树**：GPU 着色器实时插值，螺旋光带 + 环形光晕 + 树顶心形灯，聚合与四散都极致丝滑。
-- 🖐️ **摄像头手势操控**（纯 JavaScript 轮廓识别，不加载手势模型）：
+- 🖐️ **摄像头手势操控**（MediaPipe 手部关键点模型，CDN＋本地双源加载）：
   - **握拳** → 粒子聚拢成树
   - **张开手掌** → 散开、缩放、让树在光里舒展
   - **旋掌** → 顺 / 逆时针转动圣诞树
@@ -144,7 +144,7 @@ npx serve .        # 或 python -m http.server 5173
 ├── gesture-learn.js      手势训练引擎（k-NN + 轻量神经网络）
 ├── store.js              状态总线与事件总线
 ├── server.js             零依赖静态服务器（含 /api/photos 扫描）
-├── gesture-vision.js     纯 JavaScript 手形轮廓识别器
+├── gesture-vision.js     旧版备用文件（当前模型版本不加载）
 ├── start.bat             Windows 一键启动脚本
 ├── vendor/               本地化依赖（Three.js + MediaPipe WASM）
 │   ├── three/
@@ -210,5 +210,6 @@ A：代码本身跨平台，需通过本地 HTTP 服务器访问；摄像头在�
 *Made with ❤️ for someone special.*
 
 </div>
+
 
 

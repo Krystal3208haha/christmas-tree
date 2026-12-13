@@ -1,9 +1,12 @@
 // ============================================================
-// app.js — 纯视觉手势识别 + 全部 UI 交互
+// app.js — MediaPipe 手势识别 + 全部 UI 交互
 // ============================================================
-import { bootScene, addPhoto, removePhoto, getScreenPhotos, highlightPhoto, pulsePhoto } from "./main.js?v=20261213f";
-import { createHandVision } from "./gesture-vision.js?v=20261213f";
-import { gesture, photos, bus } from "./store.js?v=20261213f";
+import { bootScene, addPhoto, removePhoto, getScreenPhotos, highlightPhoto, pulsePhoto } from "./main.js?v=20261213h";
+import { gesture, photos, bus } from "./store.js?v=20261213h";
+import {
+  recognize, applyTakeover, updateTrainer, resetRecognition,
+  setPreviewMode, togglePreviewMode, detectPeacePose, config as learnConfig,
+} from "./gesture-learn.js?v=20261213h";
 
 console.log("✅ app.js loaded");
 const gestureDebugEnabled = new URLSearchParams(location.search).has("debugGesture");
@@ -73,30 +76,34 @@ const els = {
 };
 
 /* --------------------- 状态 --------------------- */
+let handLandmarker = null;
+let modelLoadPromise = null;
+let modelOk = false;
+const MODEL_CREATE_TIMEOUT_MS = 120000;
+const MODEL_GPU_TIMEOUT_MS = 20000;
 const isMobileDevice = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
   || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-const learnConfig = { previewMode: false, takeover: false };
-function resetRecognition() {}
-function syncCinemaButton() {
-  const label = els.cinemaBtn?.querySelector("span");
-  if (label) label.textContent = learnConfig.previewMode ? "退出观赏" : "净屏观赏";
-  els.cinemaBtn?.classList.toggle("is-on", !!learnConfig.previewMode);
-  els.cinemaBtn?.setAttribute("aria-pressed", String(!!learnConfig.previewMode));
+
+function withTimeout(promise, ms, message) {
+  let timer;
+  return Promise.race([
+    Promise.resolve(promise).finally(() => clearTimeout(timer)),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), ms);
+    }),
+  ]);
 }
-function setPreviewMode(on) {
-  learnConfig.previewMode = !!on;
-  root.classList.toggle("is-cinema", learnConfig.previewMode);
-  syncCinemaButton();
-  return learnConfig.previewMode;
+
+function ensureHandModel() {
+  if (handLandmarker) return Promise.resolve(true);
+  if (!modelLoadPromise) {
+    modelLoadPromise = loadHandModel().then((ok) => {
+      if (!ok) modelLoadPromise = null;
+      return ok;
+    });
+  }
+  return modelLoadPromise;
 }
-function togglePreviewMode() { return setPreviewMode(!learnConfig.previewMode); }
-const handVision = createHandVision({ width: 160, height: 120 });
-let visionCandidateMode = "idle";
-let visionCandidateSince = 0;
-let visionCandidateFrames = 0;
-let visionStableMode = "idle";
-let visionLastPresentAt = 0;
-let visionSpinValue = 0;
 
 let stream = null;
 let loopRunning = false;
@@ -322,7 +329,7 @@ window.addEventListener("resize", () => {
 })();
 
 /* ============================================================
-   二、纯视觉识别状态
+   二、加载手部模型
    ============================================================ */
 function setStatus(text, kind = "") {
   els.loadStatusText.textContent = text;
@@ -330,147 +337,85 @@ function setStatus(text, kind = "") {
   els.loadStatus.classList.toggle("is-error", kind === "error");
 }
 
-setStatus("纯视觉手势已就绪 · 点击开启摄像头", "ready");
+const MEDIAPIPE_VERSION = "0.10.14";
+const MODEL_CONFIGS = [
+  {
+    label: "CDN",
+    lib: "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs",
+    wasm: "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm",
+    model: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+    importTimeout: 18000,
+  },
+  {
+    label: "本地",
+    lib: "./vendor/mediapipe/vision_bundle.mjs?v=20261213h",
+    wasm: "./vendor/mediapipe/wasm",
+    model: "./hand_landmarker.task?v=20261213h",
+    importTimeout: 30000,
+  },
+];
 
-function stabilizeVisionMode(a, t) {
-  const raw = a.present ? (a.mode || "idle") : "idle";
-  if (a.present) visionLastPresentAt = t;
-  if (raw !== visionCandidateMode) {
-    visionCandidateMode = raw;
-    visionCandidateSince = t;
-    visionCandidateFrames = 1;
-  } else {
-    visionCandidateFrames++;
-  }
-
-  const rule = raw === "peace"
-    ? { frames: 9, ms: 560 }
-    : raw === "spin"
-      ? { frames: 5, ms: 320 }
-      : raw === "fist" || raw === "open"
-        ? { frames: 6, ms: 380 }
-        : { frames: a.present ? 8 : 12, ms: a.present ? 420 : 650 };
-
-  if (raw !== visionStableMode
-      && visionCandidateFrames >= rule.frames
-      && t - visionCandidateSince >= rule.ms) {
-    visionStableMode = raw;
-  }
-
-  if (!a.present && t - visionLastPresentAt > 650) {
-    visionStableMode = "idle";
-    visionCandidateMode = "idle";
-    visionCandidateFrames = 0;
-  }
-  return visionStableMode;
-}
-
-function updateGestureFromVision(a) {
-  const t = now();
-  const stableMode = stabilizeVisionMode(a, t);
-  const wasPeace = gesture.peace;
-  gesture.handPresent = !!a.present;
-  gesture.handCount = a.present ? 1 : 0;
-  gesture.fist = stableMode === "fist";
-  gesture.openPalm = stableMode === "open";
-  gesture.peace = stableMode === "peace";
-  gesture.ok = gesture.peace;
-  gesture.pinch = false;
-  gesture.point = false;
-  if (a.mode === "spin" && a.spinActive) visionSpinValue = a.spin || 0;
-  else visionSpinValue *= 0.82;
-  gesture.spinActive = stableMode === "spin";
-  gesture.spin = stableMode === "spin" ? visionSpinValue : 0;
-  gesture.mode = gesture.peace ? "ok" : stableMode;
-  gesture.openness = stableMode === "fist" ? 0.05
-    : stableMode === "open" ? 1
-    : stableMode === "peace" ? 0.55
-    : (a.present ? (a.openness || 0) : 0);
-  gesture.scale = 0.82 + 0.36 * gesture.openness;
-  currentLandmarks = [];
-
-  if (a.present && Number.isFinite(a.palmX) && Number.isFinite(a.palmY)) {
-    gesture.palmX = a.palmX;
-    gesture.palmY = a.palmY;
-    gesture.palmPath.push({ x: a.palmX, y: a.palmY, t });
-    const cutoff = t - 1400;
-    while (gesture.palmPath.length && gesture.palmPath[0].t < cutoff) gesture.palmPath.shift();
-    while (gesture.palmPath.length > 48) gesture.palmPath.shift();
-    gesture.pathActive = gesture.palmPath.length > 3;
-  } else {
-    gesture.pathActive = false;
-  }
-
-  if (gestureDebugEnabled) {
-    const d = document.documentElement.dataset;
-    d.visionMode = a.mode || 'idle';
-    d.visionStableMode = stableMode;
-    d.visionCandidate = visionCandidateMode;
-    d.visionCandidateFrames = String(visionCandidateFrames);
-    d.visionArea = Number(a.area || 0).toFixed(3);
-    d.visionFill = Number(a.fill || 0).toFixed(3);
-    d.visionPeaks = String(a.peakCount || 0);
-    d.visionProminence = Number(a.prominence || 0).toFixed(3);
-    d.visionTall = String(!!a.tall);
-  }
-
-  if (gesture.peace && !wasPeace && t > peaceCooldownUntil && !wishAnimating) {
-    gesture.okPulse++;
-    peaceCooldownUntil = t + 2600;
-  }
-}
-
-function drawVisionOverlay(a) {
-  const w = els.overlay.width || 640;
-  const h = els.overlay.height || 480;
-  overlayCtx.clearRect(0, 0, w, h);
-  if (!a.present || !a.bbox) return;
-  const colors = {
-    fist: "rgba(255,156,122,.95)",
-    open: "rgba(139,224,179,.95)",
-    spin: "rgba(143,200,255,.95)",
-    peace: "rgba(255,217,138,.95)",
-    idle: "rgba(255,232,184,.75)",
-  };
-  const color = colors[a.mode] || colors.idle;
-  overlayCtx.strokeStyle = color;
-  overlayCtx.fillStyle = color;
-  overlayCtx.lineWidth = Math.max(2, w / 260);
-
-  const x = a.bbox.x * w, y = a.bbox.y * h;
-  const bw = a.bbox.w * w, bh = a.bbox.h * h;
-  const corner = Math.min(bw, bh) * 0.22;
-  overlayCtx.beginPath();
-  overlayCtx.moveTo(x, y + corner); overlayCtx.lineTo(x, y); overlayCtx.lineTo(x + corner, y);
-  overlayCtx.moveTo(x + bw - corner, y); overlayCtx.lineTo(x + bw, y); overlayCtx.lineTo(x + bw, y + corner);
-  overlayCtx.moveTo(x + bw, y + bh - corner); overlayCtx.lineTo(x + bw, y + bh); overlayCtx.lineTo(x + bw - corner, y + bh);
-  overlayCtx.moveTo(x + corner, y + bh); overlayCtx.lineTo(x, y + bh); overlayCtx.lineTo(x, y + bh - corner);
-  overlayCtx.stroke();
-
-  if (Array.isArray(a.contour)) {
-    overlayCtx.globalAlpha = 0.55;
-    for (const pt of a.contour) {
-      overlayCtx.beginPath();
-      overlayCtx.arc(pt.x * w, pt.y * h, Math.max(1.2, w / 430), 0, Math.PI * 2);
-      overlayCtx.fill();
+async function createLandmarkerFromConfig(mod, config) {
+  const { HandLandmarker, FilesetResolver } = mod;
+  let lastError;
+  for (const delegate of ["GPU", "CPU"]) {
+    try {
+      setStatus("正在初始化手势模型（" + config.label + " · " + delegate + "）…");
+      const vision = await withTimeout(
+        FilesetResolver.forVisionTasks(config.wasm),
+        45000,
+        config.label + " 运行库加载超时"
+      );
+      const landmarker = await withTimeout(
+        HandLandmarker.createFromOptions(vision, {
+          baseOptions: { modelAssetPath: config.model, delegate },
+          numHands: 1,
+          runningMode: "VIDEO",
+          minHandDetectionConfidence: 0.62,
+          minHandPresenceConfidence: 0.62,
+          minTrackingConfidence: 0.58,
+        }),
+        delegate === "GPU" ? 60000 : 90000,
+        config.label + " " + delegate + " 模型初始化超时"
+      );
+      return landmarker;
+    } catch (e) {
+      lastError = e;
+      console.warn(config.label + " " + delegate + " 初始化失败", e);
+      try { handLandmarker?.close?.(); } catch (_) {}
+      handLandmarker = null;
     }
-    overlayCtx.globalAlpha = 1;
   }
-
-  const cx = a.palmX * w, cy = a.palmY * h;
-  const len = Math.min(w, h) * 0.12;
-  overlayCtx.beginPath();
-  overlayCtx.moveTo(cx, cy);
-  overlayCtx.lineTo(cx + Math.cos(a.angle || 0) * len, cy + Math.sin(a.angle || 0) * len);
-  overlayCtx.stroke();
-  overlayCtx.beginPath();
-  overlayCtx.arc(cx, cy, Math.max(2.5, w / 170), 0, Math.PI * 2);
-  overlayCtx.fill();
+  throw lastError || new Error(config.label + " 模型初始化失败");
 }
 
+async function loadHandModel() {
+  if (handLandmarker) return true;
+  let lastError;
+  for (const config of MODEL_CONFIGS) {
+    try {
+      setStatus("正在加载手势组件（" + config.label + "）…");
+      const mod = await withTimeout(import(config.lib), config.importTimeout, config.label + " 组件加载超时");
+      handLandmarker = await createLandmarkerFromConfig(mod, config);
+      modelOk = true;
+      setStatus("手势模型已就绪 · 点击开启摄像头", "ready");
+      showToast("手势模型已加载（" + config.label + "）", 2400);
+      return true;
+    } catch (e) {
+      lastError = e;
+      console.warn("手势模型源失败：" + config.label, e);
+    }
+  }
+  handLandmarker = null;
+  modelOk = false;
+  setStatus("手势模型加载失败 · 点击摄像头可重试", "error");
+  showToast("手势模型加载失败：" + (lastError?.message || lastError), 5200);
+  return false;
+}
+ensureHandModel();
 
 /* ============================================================
-   三、本地轮廓识别规则（不加载模型）
+   三、手势分类
    ============================================================ */
 const CONNECTIONS = [
   [0,1],[1,2],[2,3],[3,4],
@@ -1314,14 +1259,36 @@ function enterExperience(withCamera) {
   showWelcomeOnce();
 }
 
+async function activateHandTracking() {
+  if (handLandmarker) {
+    startLoop();
+    if (stream) setStatus("手势识别已就绪 · 手势控制已启用", "ready");
+    return true;
+  }
+  if (stream) { setStatus("摄像头已开启 · 正在准备手势识别…"); els.handCount.textContent = "0 / 1 · 模型加载中"; }
+  const ok = await ensureHandModel();
+  if (!ok || !handLandmarker) {
+    if (stream) setStatus("摄像头已开启 · 手势模型加载失败，可点击摄像头重试", "error");
+    return false;
+  }
+  startLoop();
+  if (stream) {
+    setStatus("手势识别已就绪 · 手势控制已启用", "ready");
+    showToast("手势识别已就绪 · 握拳、张开或比耶试试 ✦", 3600);
+  }
+  return true;
+}
+
 async function startCamera() {
+  // 已开摄像头但模型失败时，再次点击摄像头会重试模型。
   if (stream) {
     enterExperience(true);
     startLoop();
-    setStatus("纯视觉手势已就绪 · 手势控制已启用", "ready");
+    await activateHandTracking();
     return;
   }
 
+  // 关键：先 getUserMedia，再等待大模型。避免手机浏览器因等待过久而丢失点击授权。
   els.startLabel.textContent = "正在开启…";
   try {
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -1338,16 +1305,15 @@ async function startCamera() {
     });
     els.webcam.srcObject = stream;
     await els.webcam.play();
-    els.overlay.width = els.webcam.videoWidth || 640;
-    els.overlay.height = els.webcam.videoHeight || 480;
+    els.overlay.width = els.webcam.videoWidth || 1280;
+    els.overlay.height = els.webcam.videoHeight || 720;
     els.webcam.classList.add("is-playing");
     lastVideoTime = -1;
     lastDetectAt = -1;
     enterExperience(true);
     startLoop();
-    setStatus("纯视觉手势已就绪 · 手势控制已启用", "ready");
-    els.handCount.textContent = "0 / 1 · 等待手势";
-    showToast("纯视觉手势已启用 · 握拳、张开、旋掌或比耶试试 ✦", 4200);
+    showToast(handLandmarker ? "摄像头已开启 · 手势控制已启用 ✦" : "摄像头已开启 · 正在准备手势识别…", 3600);
+    await activateHandTracking();
   } catch (e) {
     console.error(e);
     if (stream) {
@@ -1368,14 +1334,15 @@ els.startDemo.addEventListener("click", () => {
 els.cameraToggle.addEventListener("click", () => {
   if (stream) {
     els.cameraPanel.classList.toggle("is-visible");
-    startLoop();
+    if (!handLandmarker) activateHandTracking();
   } else {
-    setStatus("纯视觉手势已就绪 · 点击开启摄像头", "ready");
+    setStatus(handLandmarker ? "点击开启摄像头" : "正在准备手势识别…", handLandmarker ? "ready" : "");
     startCamera();
   }
 });
 els.cameraClose.addEventListener("click", () => els.cameraPanel.classList.remove("is-visible"));
 
+// 训练师入口已停用，专注固定四手势识别。
 // 净屏观赏：顶栏按钮 + 右上角退出按钮（看得见的入口，不必记快捷键）
 function enterCinema() {
   dismissWelcome();           // 主动进净屏即视为已了解引导，收起并记住
@@ -1410,36 +1377,46 @@ function startLoop() {
 
   function frame(t) {
     requestAnimationFrame(frame);
-    if (!stream || els.webcam.readyState < 2) return;
+    if (!stream || !handLandmarker || els.webcam.readyState < 2) return;
     if (DETECT_INTERVAL_MS && t - lastDetectAt < DETECT_INTERVAL_MS) return;
     if (els.webcam.currentTime === lastVideoTime) return;
     lastDetectAt = t;
     lastVideoTime = els.webcam.currentTime;
 
-    let analysis;
+    let results;
     try {
-      analysis = handVision.analyzeVideo(els.webcam, t);
+      results = handLandmarker.detectForVideo(els.webcam, t);
     } catch (e) {
-      console.error("vision analyze", e);
+      console.error("detectForVideo", e);
       const nowMs = performance.now();
       if (nowMs - detectErrorAt > 4000) {
         detectErrorAt = nowMs;
         els.handCount.textContent = "识别异常";
-        setStatus("纯视觉识别运行异常 · " + (e?.message || e), "error");
+        setStatus("手势识别运行异常 · " + (e?.message || e), "error");
         showToast("手势识别运行异常，请刷新页面重试", 4800);
       }
       return;
     }
 
-    updateGestureFromVision(analysis);
+    const landmarks = updateGesture(results);
+
+    // 核心四动作优先走规则层；即使 ML 接管开启，也不会覆盖已经明确识别的手势。
+    const coreGesture = gesture.peace || gesture.fist || gesture.openPalm || gesture.spinActive;
+
+    // —— 机器学习识别：对主导手提取特征 → 预测 → 可选接管 ——
+    const learnLm = currentLandmarks[leadHandIdx] || currentLandmarks[0];
+    recognize(learnLm || null);
+    if (!coreGesture) applyTakeover();
+
     watchOkPulse();
     try {
-      drawVisionOverlay(analysis);
+      drawOverlay(landmarks);
       drawTrail();
       updateHUD();
     } catch (e) {
       console.error("drawGestureFeedback", e);
     }
+    updateTrainer(t);
   }
   requestAnimationFrame(frame);
 }
@@ -1460,11 +1437,6 @@ document.addEventListener("keydown", (e) => {
 });
 
 console.log("✅ 全部交互已绑定");
-
-
-
-
-
 
 
 
